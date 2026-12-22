@@ -21,6 +21,7 @@ packages/
 home-server/
   llm-gateway/          # Auth + on-demand model swap in front of llama-server
   README.md              # What this directory is and isn't
+dev/                    # local development container, with Claude Code
 infra/
   generate-compose.py   # deploy.yml → docker-compose.yml (production or test)
   validate_deploy.py    # config checks, first step of every deploy
@@ -90,6 +91,9 @@ Doing it by hand instead: create `apps/<name>/` with a `Dockerfile` and
 subdomains are `kebab-case`.
 
 ## Local development
+
+With only Docker installed, use the [dev container](dev/README.md): it has the
+whole toolchain, a local PocketBase, and Claude Code. Or directly on your machine:
 
 ```bash
 npm install              # repo-root tooling (eslint, prettier)

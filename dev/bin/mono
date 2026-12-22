@@ -1,0 +1,144 @@
+#!/usr/bin/env bash
+# Task runner for the dev container. Usage is in dev/README.md or `mono help`.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+STATE="${MONO_STATE:-/state}"
+LOCAL_PB=http://localhost:8080
+FIRST_PORT=5173
+cd "$ROOT"
+
+usage() {
+  cat <<'USAGE'
+mono setup             install dependencies and build bluestar where needed
+mono dev [app...]      run PocketBase and the named apps (default: all)
+mono pb [args...]      run PocketBase alone, or pass a command to its CLI
+mono storybook         run the bluestar workbench on :6006
+mono check             lint, format, and deploy.yml checks
+USAGE
+}
+
+die() {
+  echo "mono: $*" >&2
+  exit 1
+}
+
+# Clean-install a package unless its node_modules already matches the lockfile
+# and this platform. The platform matters because the repo is shared with the
+# host: a macOS install has the wrong native binaries for this container.
+install_deps() {
+  local dir=$1 stamp="$1/node_modules/.mono-dev-stamp" want
+  want="$(uname -sm) $(node -p process.version) $(sha256sum <"$dir/package-lock.json")"
+  [[ -f "$stamp" && "$(<"$stamp")" == "$want" ]] && return
+  echo "Installing $dir"
+  npm --prefix "$dir" ci --no-audit --no-fund
+  echo "$want" >"$stamp"
+}
+
+# bluestar first: apps import its built dist/, which its install produces.
+install_bluestar() {
+  install_deps packages/bluestar
+  [[ -d packages/bluestar/dist ]] || npm --prefix packages/bluestar run build
+}
+
+apps() {
+  local pkg
+  for pkg in apps/*/package.json; do basename "$(dirname "$pkg")"; done
+}
+
+# Fetch the PocketBase version pinned for production, for this architecture.
+pocketbase() {
+  local version arch bin zip url tmp
+  version="$(sed -n 's/^ARG PB_VERSION=//p' apps/pocketbase/Dockerfile)"
+  [[ -n "$version" ]] || die "no PB_VERSION in apps/pocketbase/Dockerfile"
+  arch="$(dpkg --print-architecture)"
+  bin="$STATE/pocketbase/$version-$arch"
+  if [[ ! -x "$bin" ]]; then
+    echo "Downloading PocketBase $version" >&2
+    zip="pocketbase_${version}_linux_${arch}.zip"
+    url="https://github.com/pocketbase/pocketbase/releases/download/v$version"
+    tmp="$(mktemp -d)"
+    curl -fsSL "$url/$zip" -o "$tmp/$zip"
+    curl -fsSL "$url/checksums.txt" -o "$tmp/checksums.txt"
+    (cd "$tmp" && grep " $zip\$" checksums.txt | sha256sum --check --quiet)
+    unzip -q "$tmp/$zip" pocketbase -d "$tmp"
+    mkdir -p "$STATE/pocketbase"
+    mv "$tmp/pocketbase" "$bin"
+    rm -rf "$tmp"
+  fi
+  exec "$bin" --dir="$STATE/pb_data" \
+    --migrationsDir=apps/pocketbase/pb_migrations \
+    --hooksDir=apps/pocketbase/pb_hooks \
+    "$@"
+}
+
+dev() {
+  local all=() selected=("$@") app i
+  mapfile -t all < <(apps)
+  ((${#selected[@]})) || selected=("${all[@]}")
+  for app in "${selected[@]}"; do
+    [[ -f "apps/$app/package.json" ]] || die "no app '$app' (have: ${all[*]})"
+  done
+
+  install_bluestar
+  for app in "${selected[@]}"; do install_deps "apps/$app"; done
+
+  trap 'trap - EXIT; kill $(jobs -p) 2>/dev/null || true' EXIT
+  trap 'exit 130' INT TERM
+
+  if [[ "${VITE_PB_URL:-$LOCAL_PB}" != "$LOCAL_PB" ]]; then
+    echo "Using backend $VITE_PB_URL"
+  elif curl -fs "$LOCAL_PB/api/health" >/dev/null; then
+    echo "PocketBase is already running"
+  else
+    (pocketbase serve --http=0.0.0.0:8080) > >(sed -u 's/^/[pocketbase] /') 2>&1 &
+  fi
+
+  # Ports follow each app's position among all apps, so running a subset
+  # doesn't move an app to a different URL.
+  for i in "${!all[@]}"; do
+    app="${all[$i]}"
+    [[ " ${selected[*]} " == *" $app "* ]] || continue
+    (cd "apps/$app" && exec node_modules/.bin/vite --host 0.0.0.0 \
+      --port $((FIRST_PORT + i)) --strictPort --clearScreen false) \
+      > >(sed -u "s/^/[$app] /") 2>&1 &
+    echo "$app → http://localhost:$((FIRST_PORT + i))"
+  done
+
+  # Stop everything if any one process dies, rather than limping on.
+  wait -n || die "a process exited; stopping the rest"
+}
+
+command="${1:-help}"
+shift || true
+case "$command" in
+  setup)
+    install_deps .
+    install_bluestar
+    for app in $(apps); do install_deps "apps/$app"; done
+    ;;
+  dev) dev "$@" ;;
+  pb)
+    (($#)) || set -- serve --http=0.0.0.0:8080
+    pocketbase "$@"
+    ;;
+  storybook)
+    install_bluestar
+    exec npm --prefix packages/bluestar run storybook -- --host 0.0.0.0 --no-open
+    ;;
+  check)
+    install_deps .
+    # Run them all, so one failure doesn't hide the rest.
+    failed=()
+    for check in "npm run lint" "npm run format:check" "npm run validate" \
+      "ruff check ." "ruff format --check ."; do
+      $check || failed+=("$check")
+    done
+    ((${#failed[@]} == 0)) || die "failed: $(printf '%s; ' "${failed[@]}")"
+    ;;
+  help | -h | --help) usage ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

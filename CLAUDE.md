@@ -21,6 +21,7 @@ packages/
   PACKAGES.md      # Component + prop reference — read before writing UI
 home-server/       # Tools that run on home hardware, NOT the deploy pipeline
   llm-gateway/     # Auth + on-demand model swap in front of llama-server
+dev/               # Local development container (toolchain + Claude Code), never deployed
 infra/             # deploy tooling: generate-compose, validate_deploy, select_apps,
                    # new_app, retire_test_apps, templates/, README, AUDIT
 deploy.yml         # Source of truth for which apps are deployed and their subdomains
@@ -99,6 +100,9 @@ cd apps/<name> && npm install && npm run dev
 `npm install` inside an app runs bluestar's `prepare` (tsup build) but does not
 install bluestar's devDependencies, so bluestar must be installed first. After
 changing bluestar, rebuild it — apps import `dist/`, not `src/`.
+
+Inside the dev container (`dev/README.md`), use `mono setup`, `mono dev [app...]`,
+and `mono check` instead. Apps there talk to a local PocketBase, not production.
 
 Checks. Nothing runs them on a PR — run them before pushing:
 
