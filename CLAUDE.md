@@ -21,7 +21,7 @@ packages/
   PACKAGES.md      # Component + prop reference — read before writing UI
 home-server/       # Tools that run on home hardware, NOT the deploy pipeline
   llm-gateway/     # Auth + on-demand model swap in front of llama-server
-dev/               # Local development container (toolchain + Claude Code), never deployed
+dev/               # VS Code dev container (toolchain + Claude Code), never deployed
 infra/             # deploy tooling: generate-compose, validate_deploy, select_apps,
                    # new_app, retire_test_apps, templates/, README, AUDIT
 deploy.yml         # Source of truth for which apps are deployed and their subdomains

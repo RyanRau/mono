@@ -92,8 +92,9 @@ subdomains are `kebab-case`.
 
 ## Local development
 
-With only Docker installed, use the [dev container](dev/README.md): it has the
-whole toolchain, a local PocketBase, and Claude Code. Or directly on your machine:
+With VS Code and Docker, use the [dev container](dev/README.md): a fresh clone of
+`main` with the whole toolchain, a local PocketBase, and Claude Code. Or directly
+on your machine:
 
 ```bash
 npm install              # repo-root tooling (eslint, prettier)

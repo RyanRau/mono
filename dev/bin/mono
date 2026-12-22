@@ -3,7 +3,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-STATE="${MONO_STATE:-/state}"
+STATE=/state
+PB_DATA=/pb_data
 LOCAL_PB=http://localhost:8080
 FIRST_PORT=5173
 cd "$ROOT"
@@ -66,7 +67,7 @@ pocketbase() {
     mv "$tmp/pocketbase" "$bin"
     rm -rf "$tmp"
   fi
-  exec "$bin" --dir="$STATE/pb_data" \
+  exec "$bin" --dir="$PB_DATA" \
     --migrationsDir=apps/pocketbase/pb_migrations \
     --hooksDir=apps/pocketbase/pb_hooks \
     "$@"

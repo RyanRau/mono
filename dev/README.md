@@ -1,38 +1,57 @@
-# dev — local development container
+# dev — VS Code dev container
 
-One container with everything needed to work on this repo: Node 20, Python +
-ruff, PocketBase, git, `gh`, and [Claude Code](https://code.claude.com/docs).
-Your checkout is bind-mounted at `/workspace/mono`, so edit with your usual
-editor on the host and run things inside. It is never deployed.
+A disposable development machine in Docker: a fresh clone of `main`, Node 20,
+Python + ruff, PocketBase, `gh`, and [Claude Code](https://code.claude.com/docs)
+(CLI and VS Code extension). It is never deployed. VS Code reads the config from
+`.devcontainer/devcontainer.json`; the image and the `mono` command live here.
 
-The host needs only Docker with Compose 2.24+.
+## One-time setup on your machine
 
-## Start
+1. Install Docker Desktop, VS Code, and the **Dev Containers** extension
+   (`ms-vscode-remote.remote-containers`).
+2. Make sure git works on your machine: `user.name` and `user.email` are set, and
+   you can push to GitHub over HTTPS with a credential helper, or over SSH with
+   your key added to the agent (`ssh-add`).
 
-From the repo root:
+You don't need to clone the repo.
 
-```bash
-docker compose -f dev/compose.yaml up -d --build
-```
+## Start a new dev machine
 
-```bash
-docker compose -f dev/compose.yaml exec dev bash
-```
+[**Open mono in a dev container**](https://vscode.dev/redirect?url=vscode://ms-vscode-remote.remote-containers/cloneInVolume?url=https://github.com/RyanRau/mono)
 
-Then, inside the container:
+Or, in VS Code: Cmd+Shift+P → **Dev Containers: Clone Repository in Container
+Volume…** → `https://github.com/RyanRau/mono`. For SSH, enter
+`git@github.com:RyanRau/mono.git` instead.
 
-```bash
-mono setup    # first time: installs dependencies, builds bluestar
-```
+VS Code clones the latest `main` into a Docker volume, builds the image, and runs
+`mono setup`. The first build takes a few minutes; later ones reuse it.
 
-```bash
-claude        # first time: open the printed URL and paste the code back
-```
+To return to an existing machine, use File → Open Recent, or the Remote Explorer
+sidebar. That picks up where you left off; it doesn't pull `main`.
 
-Stop it with `docker compose -f dev/compose.yaml down`. **Adding `-v` deletes the
-`state` volume**: your logins and all local PocketBase data.
+## Work and commit
+
+1. Create a branch: click the branch name in the bottom-left corner.
+2. Use Claude from its VS Code panel, or run `claude` in the terminal. Run
+   `mono dev` to see the apps.
+3. Commit and push from the Source Control panel, then open a pull request.
+
+**Push before you delete a machine.** Its files exist only in its Docker volume.
+Delete old ones from the Remote Explorer sidebar.
+
+## Logins
+
+- **Git**: VS Code copies your `.gitconfig` in and passes through your credential
+  helper or SSH agent. Nothing to do in the container.
+- **Claude**: log in once, in the first container. The login is kept in the
+  `mono-dev-state` volume, which every later container shares. It can't be
+  copied from macOS, where Claude Code keeps it in the Keychain.
+- **`gh`** (optional, for pull requests from the terminal or Claude): run
+  `gh auth login` once. It is kept in the same volume.
 
 ## Commands
+
+Run these in the VS Code terminal:
 
 | Command             | What it does                                                          |
 | ------------------- | --------------------------------------------------------------------- |
@@ -42,17 +61,14 @@ Stop it with `docker compose -f dev/compose.yaml down`. **Adding `-v` deletes th
 | `mono storybook`    | bluestar workbench                                                    |
 | `mono check`        | eslint, prettier, `deploy.yml` validation, ruff                       |
 
-| URL                                        | What                                                              |
-| ------------------------------------------ | ----------------------------------------------------------------- |
-| `http://localhost:5173` and up (to `5182`) | Apps, one port each in alphabetical order; `mono dev` prints them |
-| `http://localhost:8080/_/`                 | PocketBase admin UI                                               |
-| `http://localhost:6006`                    | Storybook                                                         |
+VS Code forwards the ports: apps from `http://localhost:5173` up (`mono dev`
+prints each URL), PocketBase admin at `http://localhost:8080/_/`, Storybook at
+`http://localhost:6006`. Run `mono dev` in one machine at a time, since the apps
+expect PocketBase on exactly port 8080.
 
-Ports are published on the host's loopback interface only.
+## Signing in to the apps
 
-## First sign-in
-
-Apps use the container's own empty PocketBase, not production. To get an account:
+Each machine has its own empty PocketBase, not production's. To get an account:
 
 1. `mono pb superuser upsert you@example.com 'a-password'`
 2. Run `mono dev` and sign in to the admin UI with it.
@@ -62,32 +78,10 @@ Apps use the container's own empty PocketBase, not production. To get an account
 PocketBase writes a migration into `apps/pocketbase/pb_migrations/` when you
 change a collection in the admin UI. Commit it or delete it.
 
-## GitHub access
-
-The container doesn't see your host's git config or SSH keys. Set it up once:
-
-```bash
-git config --global user.name "Your Name"
-git config --global user.email "you@example.com"
-gh auth login --git-protocol https
-```
-
-If `origin` is an SSH URL, push from the host, or have git use HTTPS in here:
-
-```bash
-git config --global url."https://github.com/".insteadOf "git@github.com:"
-```
-
 ## Good to know
 
-- **Options** go in `dev/.env`; copy `dev/.env.example`. On Linux, set `DEV_UID`
-  and `DEV_GID` if yours aren't 1000.
-- **`node_modules` is shared with the host.** The container installs Linux
-  binaries, so on macOS run npm only in the container. `mono setup` replaces an
-  install made elsewhere.
 - **After changing bluestar**, run `npm --prefix packages/bluestar run build`.
-- **Claude can edit everything in this checkout** and use any login you set up
-  here, but it sees no other host files and has no Docker access. Build
-  production images from the host.
-- **To update Claude Code**, rebuild with `docker compose -f dev/compose.yaml build --no-cache`,
-  then `up -d` again.
+- **Claude can use whatever the container can**, including your git access while
+  VS Code is connected. It can't see your machine's files or Docker.
+- **To update Claude Code**, run **Dev Containers: Rebuild Container Without
+  Cache**. Your code and logins are kept.
