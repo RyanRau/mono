@@ -6,6 +6,13 @@ DigitalOcean droplet — with no per-app infrastructure work.
 
 Add an app to `deploy.yml`, push to `main`, and it's live.
 
+[![Open in Dev Container](https://img.shields.io/static/v1?label=Dev%20Container&message=Open&color=blue)](https://vscode.dev/redirect?url=vscode://ms-vscode-remote.remote-containers/cloneInVolume?url=https://github.com/RyanRau/mono)
+
+**To start work, click the button.** VS Code clones the latest `main` into a new
+container with everything installed. Open Claude there, say what you want to build
+or change, and ask for the link. The first time on a computer, do the
+[one-time setup](dev/README.md#one-time-setup-on-your-machine).
+
 ## Structure
 
 ```
@@ -78,7 +85,7 @@ That scaffolds `apps/recipe_box/` from `infra/templates/app` — Vite config,
 Then:
 
 ```bash
-cd apps/recipe_box && npm run dev     # build the thing
+mono down; mono up                    # run it with the rest (dev container)
 python3 infra/validate_deploy.py      # check the config
 git add . && git commit && git push   # merge to main → live
 ```
@@ -93,8 +100,15 @@ subdomains are `kebab-case`.
 ## Local development
 
 With VS Code and Docker, use the [dev container](dev/README.md): a fresh clone of
-`main` with the whole toolchain, a local PocketBase, and Claude Code. Or directly
-on your machine:
+`main` with the whole toolchain, a local PocketBase, and Claude Code. Once it has
+opened, one command starts every app, with a login ready to use:
+
+```bash
+mono up        # tony is at http://tony.brave-otter.localhost, and so on
+```
+
+Or directly on your machine, where apps use the production PocketBase unless you
+set `VITE_PB_URL`:
 
 ```bash
 npm install              # repo-root tooling (eslint, prettier)

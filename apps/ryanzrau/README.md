@@ -53,6 +53,9 @@ to add it to the home page too.
 
 ## Local development
 
+In the dev container (see `dev/README.md`), `mono dev ryanzrau` runs this app
+against a local PocketBase and prints its URL and a login. Without it:
+
 ```bash
 npm run bootstrap            # once per clone, from the repo root: builds bluestar
 cd apps/ryanzrau

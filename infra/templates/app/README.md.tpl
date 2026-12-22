@@ -17,20 +17,26 @@ from anywhere shared):
 | File                 | What it does                                                                            |
 | -------------------- | ------------------------------------------------------------------------------------------ |
 | `CookieAuthStore.ts` | Persists the PocketBase auth token as a `.ryanzrau.dev`-scoped cookie instead of `localStorage`, so signing in on any app signs you into all of them. |
+| `site.ts`            | The site's address and cookie domain: `ryanzrau.dev`, or the local one under `mono dev`. Use it instead of hardcoding the domain. |
 | `useAuth.ts`         | `useAuthRecord()` — the current signed-in user's record, or `null`, re-rendering on auth changes. |
 | `LoginForm.tsx`      | A real login form built from bluestar's `useForm`/`Form` — kept out of bluestar itself since bluestar must not depend on the `pocketbase` package. |
 | `AccountMenu.tsx`    | The avatar-pill dropdown (name/email, a link to the shared settings page at `ryanzrau.dev/settings`, log out) that goes in `AppShell`'s `account` slot. |
 
 ## Local development
 
+In the dev container (see `dev/README.md`), `mono dev __APP_NAME__` runs this app
+against a local PocketBase and prints its URL and a login. Without it:
+
 ```bash
+npm run bootstrap    # once per clone, from the repo root: builds bluestar
 cd apps/__APP_NAME__
-npm install          # also builds the bluestar file: dependency
+npm install
 npm run dev          # http://localhost:5173
 npm run build        # type-check + production build into dist/
 ```
 
-Point the app at a local backend instead of production with a `.env.local`:
+Outside the container, point the app at a local backend instead of production
+with a `.env.local`:
 
 ```
 VITE_PB_URL=http://localhost:8080

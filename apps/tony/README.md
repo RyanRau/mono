@@ -128,14 +128,19 @@ request parameters to `llama-server`.
 
 ## Local development
 
+In the dev container (see `dev/README.md`), `mono dev tony` runs this app
+against a local PocketBase and prints its URL and a login. Without it:
+
 ```bash
+npm run bootstrap    # once per clone, from the repo root: builds bluestar
 cd apps/tony
-npm install          # also builds the bluestar file: dependency
+npm install
 npm run dev          # http://localhost:5173
 npm run build        # type-check + production build into dist/
 ```
 
-Point the app at a local backend instead of production with a `.env.local`:
+Outside the container, point the app at a local backend instead of production
+with a `.env.local`:
 
 ```
 VITE_PB_URL=http://localhost:8080

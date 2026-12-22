@@ -227,7 +227,9 @@ def main():
             f"  {step}. cd apps/{app_name} && npm install   # {note}; needed for the lockfile"
         )
         step += 1
-    print(f"  {step}. npm run dev in apps/{app_name} and build the thing")
+    print(
+        f"  {step}. mono down; mono up to see it (dev container), and build the thing"
+    )
     step += 1
     print(f"  {step}. python3 infra/validate_deploy.py to check the config")
     step += 1

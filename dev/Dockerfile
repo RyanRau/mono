@@ -19,7 +19,7 @@ RUN mkdir -p -m 755 /etc/apt/keyrings \
 
 RUN usermod -s /bin/bash node \
   && echo "node ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/node \
-  && install -d -o node -g node /state /pb_data \
+  && install -d -o node -g node /state /pb_data /router \
   # The clone's owner can differ from ours; git refuses to run without this.
   && git config --system --add safe.directory '*'
 

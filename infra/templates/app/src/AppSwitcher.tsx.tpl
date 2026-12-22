@@ -4,6 +4,7 @@ import { AppSwitcher as BluestarAppSwitcher } from "bluestar";
 import type { AppSwitcherEntry } from "bluestar";
 import { useAuthRecord } from "./useAuth";
 import { pb } from "./pb";
+import { SITE_URL } from "./site";
 
 type SwitcherApp = { slug: string; name: string; url: string; description?: string };
 
@@ -13,7 +14,7 @@ type SwitcherApp = { slug: string; name: string; url: string; description?: stri
 const HOME: SwitcherApp = {
   slug: "apps",
   name: "Apps",
-  url: "https://ryanzrau.dev/apps",
+  url: `${SITE_URL}/apps`,
   description: "Manage your apps and account.",
 };
 
