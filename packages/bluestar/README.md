@@ -12,13 +12,7 @@ constraints, and what is deliberately not built yet.
 
 This package is also deployed: its Storybook is published as a static site,
 registered in the repo-root `deploy.yml` as the `bluestar` app with
-`path: packages/bluestar`.
-
-It is currently marked `development: true` while the rework is reviewed, so it
-serves from [test-ui.ryanzrau.dev](https://test-ui.ryanzrau.dev) via a manual run
-of **Actions → Build and Deploy** with `target: test`. Deleting that line
-promotes it back to [ui.ryanzrau.dev](https://ui.ryanzrau.dev) on the next push
-to `main`.
+`path: packages/bluestar` and served at [ui.ryanzrau.dev](https://ui.ryanzrau.dev).
 
 ## Theming
 
@@ -54,6 +48,9 @@ persists an explicit choice to `localStorage`.
    outermost provider owns `:root` and the `data-bs-scheme` attribute.
 
 ## Development
+
+In the dev container (see `dev/README.md`), `mono storybook` runs the workbench,
+and a plain `mono dev` includes it.
 
 ```bash
 cd packages/bluestar
@@ -96,15 +93,6 @@ src/
   styling.ts            # goober setup, imported for its side effect
   theme/                # tokens, CSS-variable emission, ThemeProvider
   form/                 # useForm, Form, SubmitButton
-  components/
-    layout/             # Flexbox, Card, Divider
-    buttons/            # Button, AsyncButton
-    feedback/           # Spinner, Alert, Skeleton, EmptyState, Toast
-    display/            # Avatar, Badge, Icon, Table
-    overlay/            # Menu, Modal, ConfirmDialog
-    navigation/         # Link, AppShell
-    text/               # Header, Text, TextPairing
-    form/               # TextInput, NumberInput, TextAreaInput, Checkbox,
-                        # Switch, CheckboxList, RadioGroup, Dropdown,
-                        # FormInputLayout
+  components/           # one folder per component, grouped by category
+    buttons/  display/  feedback/  form/  layout/  navigation/  overlay/  text/
 ```

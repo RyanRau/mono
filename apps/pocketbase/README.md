@@ -71,12 +71,12 @@ Beyond PocketBase's built-in `users` (two extra fields: `is_admin` — dashboard
 admin rights; `is_service` — marks a machine/service account like the
 llm-gateway, checked in hooks instead of granted broader access):
 
-| Collection                          | What it's for                                                                                                                                                                                                                                                                                                                              |
-| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `registry_apps` / `registry_grants` | Cross-app dashboard registry — the catalog of apps and who may see which one. Any signed-in user can read `registry_apps`; `registry_grants` is superuser-write-only (Admin UI), user-read-own-rows-only. `hub` reads `registry_grants` to know what to show; `stash`/`tony` gate access the same way. `registry_apps`' `public` field additionally opts a row into `pb_hooks/registry_public.pb.js`'s unauthenticated `GET /api/custom/public-apps` — ryanzrau.dev's signed-out landing page reads that to list a few apps as "Personal projects."                                     |
-| `stash_items`                       | `stash`'s inventory rows — owner-scoped, with view-only sharing via `shared_with` (a list of user ids) resolved through `pb_hooks/stash_shareable_users.pb.js`.                                                                                                                                                                            |
-| `llm_api_keys` / `llm_usage_logs`   | API keys and per-request usage for `home-server/llm-gateway`. Both are superuser-only via unset rules — every read/write goes through `pb_hooks/llm.pb.js` instead, so a plaintext key exists only in its one creation response (only its hash and a short prefix are ever stored).                                                        |
-| `llm_chats` / `llm_chat_messages`   | Persistent chat history for `tony`'s Chat page. Both are superuser-only via unset rules, owner-only with no admin override (unlike the two above), all access through `pb_hooks/chat.pb.js`. `content` is AES-encrypted at rest (`$security.encrypt`/`decrypt`, key from the `CHAT_ENCRYPTION_KEY` env var — see "Runtime secrets" below). |
+| Collection                          | What it's for                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `registry_apps` / `registry_grants` | Cross-app dashboard registry — the catalog of apps and who may see which one. Any signed-in user can read `registry_apps`; `registry_grants` is superuser-write-only (Admin UI), user-read-own-rows-only. `ryanzrau` reads `registry_grants` to know what to show; `stash`/`tony` gate access the same way. `registry_apps`' `public` field additionally opts a row into `pb_hooks/registry_public.pb.js`'s unauthenticated `GET /api/custom/public-apps` — ryanzrau.dev's signed-out landing page reads that to list a few apps as "Personal projects." |
+| `stash_items`                       | `stash`'s inventory rows — owner-scoped, with view-only sharing via `shared_with` (a list of user ids) resolved through `pb_hooks/stash_shareable_users.pb.js`.                                                                                                                                                                                                                                                                                                                                                                                          |
+| `llm_api_keys` / `llm_usage_logs`   | API keys and per-request usage for `home-server/llm-gateway`. Both are superuser-only via unset rules — every read/write goes through `pb_hooks/llm.pb.js` instead, so a plaintext key exists only in its one creation response (only its hash and a short prefix are ever stored).                                                                                                                                                                                                                                                                      |
+| `llm_chats` / `llm_chat_messages`   | Persistent chat history for `tony`'s Chat page. Both are superuser-only via unset rules, owner-only with no admin override (unlike the two above), all access through `pb_hooks/chat.pb.js`. `content` is AES-encrypted at rest (`$security.encrypt`/`decrypt`, key from the `CHAT_ENCRYPTION_KEY` env var — see "Runtime secrets" below).                                                                                                                                                                                                               |
 
 ## Talking to it from an app
 
@@ -118,7 +118,7 @@ the `Authorization` header. Never hand out superuser credentials.
 
 ## Email (optional)
 
-Hub's invite feature always works link-only, with no setup. Configuring
+The invite feature always works link-only, with no setup. Configuring
 SMTP additionally emails the invite link automatically. Add these as GitHub
 repo secrets, with exactly these names — a production deploy resolves them
 automatically into `/opt/apps/.env` on the droplet (see `pocketbase`'s
@@ -181,6 +181,11 @@ production or every chat message is encrypted with a key anyone can read out
 of this repo.
 
 ## Local development
+
+In the dev container (see `dev/README.md`), `mono dev` runs this with the apps
+and `mono pb` runs it alone, using the version pinned in the `Dockerfile` and
+this directory's migrations and hooks. `mono dev` also creates a local admin
+login. Elsewhere, with Docker:
 
 ```bash
 docker build -t pb -f apps/pocketbase/Dockerfile .

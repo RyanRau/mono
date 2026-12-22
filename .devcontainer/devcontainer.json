@@ -1,0 +1,41 @@
+// VS Code dev container — how to use it is in dev/README.md.
+{
+  "name": "mono",
+  "build": { "dockerfile": "../dev/Dockerfile", "context": "../dev" },
+  "remoteUser": "node",
+  "init": true,
+  "mounts": [
+    // Shared by every dev container, so one Claude login covers them all.
+    "source=mono-dev-state,target=/state,type=volume",
+    // Per container: two PocketBases must never open the same SQLite files.
+    "source=mono-dev-pb-${devcontainerId},target=/pb_data,type=volume",
+    // How each container tells the router its address — see dev/router.mjs.
+    "source=mono-dev-router,target=/router,type=volume"
+  ],
+  "containerEnv": {
+    // Local by default so development can't touch production data.
+    "VITE_PB_URL": "http://localhost:8080"
+  },
+  "remoteEnv": {
+    "PATH": "${containerWorkspaceFolder}/dev/bin:${containerEnv:PATH}"
+  },
+  // A volume clone can be owned by root; `mono` needs to write to it.
+  "postCreateCommand": "([ -w package.json ] || sudo chown -R node:node .) && dev/bin/mono setup",
+  // Forwarding is the fallback for when the router isn't running, so stay quiet:
+  // `mono dev` prints the right URLs, and side-by-side containers reuse ports.
+  "portsAttributes": {
+    "8080": { "label": "PocketBase", "onAutoForward": "silent" },
+    "5173-5182": { "label": "App", "onAutoForward": "silent" },
+    "6006": { "label": "Storybook", "onAutoForward": "silent" }
+  },
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "anthropic.claude-code",
+        "charliermarsh.ruff",
+        "dbaeumer.vscode-eslint",
+        "esbenp.prettier-vscode"
+      ]
+    }
+  }
+}

@@ -1,0 +1,502 @@
+#!/usr/bin/env bash
+# Task runner for the dev container. Usage is in dev/README.md or `mono help`.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+STATE=/state
+PB_DATA=/pb_data
+ROUTER=/router
+VSCODE_SETTINGS=~/.vscode-server/data/Machine/settings.json
+UP_PID=/tmp/mono-up.pid
+UP_LOG=/tmp/mono-up.log
+LOCAL_PB=http://localhost:8080
+FIRST_PORT=5173
+STORYBOOK_PORT=6006
+# Throwaway login for the container's own PocketBase; never used elsewhere.
+DEV_EMAIL=dev@example.com
+DEV_PASSWORD=mono-dev-password
+cd "$ROOT"
+
+usage() {
+  cat <<'USAGE'
+mono setup             install dependencies, build bluestar, fetch PocketBase
+mono dev [app...]      run PocketBase and the named apps (default: all, plus
+                       bluestar's Storybook), with a local login ready to use
+mono up [app...]       same as dev, but in the background and kept alive
+mono down              stop what `mono up` started
+mono logs              print recent output from `mono up`
+mono urls              show this container's name and the address of each app
+mono name [name]       show or set this container's name, as in tony.<name>.localhost
+mono pb [args...]      run PocketBase alone, or pass a command to its CLI
+mono storybook         run the bluestar workbench on :6006
+mono check             lint, format, and deploy.yml checks
+USAGE
+}
+
+die() {
+  echo "mono: $*" >&2
+  exit 1
+}
+
+# Clean-install a package unless its node_modules already matches the lockfile
+# and this platform. The platform matters because the repo is shared with the
+# host: a macOS install has the wrong native binaries for this container.
+install_deps() {
+  local dir=$1 stamp="$1/node_modules/.mono-dev-stamp" want
+  want="$(uname -sm) $(node -p process.version) $(sha256sum <"$dir/package-lock.json")"
+  [[ -f "$stamp" && "$(<"$stamp")" == "$want" ]] && return
+  echo "Installing $dir"
+  npm --prefix "$dir" ci --no-audit --no-fund
+  echo "$want" >"$stamp"
+}
+
+# bluestar first: apps import its built dist/, which its install produces.
+install_bluestar() {
+  install_deps packages/bluestar
+  [[ -d packages/bluestar/dist ]] || npm --prefix packages/bluestar run build
+}
+
+apps() {
+  local pkg
+  for pkg in apps/*/package.json; do basename "$(dirname "$pkg")"; done
+}
+
+# Fetch the PocketBase version pinned for production, for this architecture.
+# Sets PB_BIN to its path.
+fetch_pocketbase() {
+  local version arch bin zip url tmp
+  version="$(sed -n 's/^ARG PB_VERSION=//p' apps/pocketbase/Dockerfile)"
+  [[ -n "$version" ]] || die "no PB_VERSION in apps/pocketbase/Dockerfile"
+  arch="$(dpkg --print-architecture)"
+  bin="$STATE/pocketbase/$version-$arch"
+  if [[ ! -x "$bin" ]]; then
+    echo "Downloading PocketBase $version" >&2
+    zip="pocketbase_${version}_linux_${arch}.zip"
+    url="https://github.com/pocketbase/pocketbase/releases/download/v$version"
+    tmp="$(mktemp -d)"
+    curl -fsSL "$url/$zip" -o "$tmp/$zip"
+    curl -fsSL "$url/checksums.txt" -o "$tmp/checksums.txt"
+    (cd "$tmp" && grep " $zip\$" checksums.txt | sha256sum --check --quiet)
+    unzip -q "$tmp/$zip" pocketbase -d "$tmp"
+    mkdir -p "$STATE/pocketbase"
+    mv "$tmp/pocketbase" "$bin"
+    rm -rf "$tmp"
+  fi
+  PB_BIN="$bin"
+}
+
+pocketbase() {
+  fetch_pocketbase
+  exec "$PB_BIN" --dir="$PB_DATA" \
+    --migrationsDir=apps/pocketbase/pb_migrations \
+    --hooksDir=apps/pocketbase/pb_hooks \
+    "$@"
+}
+
+storybook() {
+  cd packages/bluestar
+  exec node_modules/.bin/storybook dev --port "$STORYBOOK_PORT" \
+    --host 0.0.0.0 --no-open --ci
+}
+
+# This container's subdomains and the port behind each, as JSON. Subdomains come
+# from deploy.yml, so they match production. Ports follow each app's position
+# among all apps, so running a subset doesn't move an app to a different URL.
+routes() {
+  python3 - "$FIRST_PORT" "$STORYBOOK_PORT" "${LOCAL_PB##*:}" $(apps) <<'PYTHON'
+import json, os, sys
+import yaml
+
+first, storybook, pocketbase, *apps = sys.argv[1:]
+ports = {app: int(first) + i for i, app in enumerate(apps)}
+ports |= {"bluestar": int(storybook), "pocketbase": int(pocketbase)}
+
+with open("deploy.yml") as f:
+    deployed = yaml.safe_load(f)["apps"]
+subdomains = {}
+# Production entries first: a development one may reuse their directory or
+# subdomain, and takes the test- prefix it has when deployed.
+for name, config in sorted(deployed.items(), key=lambda i: bool(i[1].get("development"))):
+    app = os.path.basename(config.get("path") or name)
+    subdomain = config["subdomain"]
+    if subdomain in subdomains.values():
+        subdomain = f"test-{subdomain}".rstrip("-")
+    subdomains.setdefault(app, subdomain)
+
+print(json.dumps({
+    subdomains.get(app, app.replace("_", "-")): {"app": app, "port": port}
+    for app, port in ports.items()
+}))
+PYTHON
+}
+
+# Where `mono dev` serves an app. Needs ROUTES, and SITE when the router is up.
+app_url() {
+  jq -r --arg app "$1" --arg site "${SITE:-}" 'to_entries[] | select(.value.app == $app)
+    | if $site == "" then "http://localhost:\(.value.port)"
+      elif .key == "" then "http://\($site)"
+      else "http://\(.key).\($site)" end' <<<"$ROUTES"
+}
+
+app_port() {
+  jq -r --arg app "$1" '.[] | select(.app == $app) | .port' <<<"$ROUTES"
+}
+
+own_ip() { hostname -I | cut -d' ' -f1; }
+
+# Whether another running container answers to this name.
+name_in_use() {
+  local file="$ROUTER/routes/$1.json" ip port
+  [[ -f "$file" ]] || return 1
+  ip="$(jq -r .ip "$file")"
+  [[ "$ip" != "$(own_ip)" ]] || return 1
+  # Docker reuses IPs: if a later registration has this one, ours is stale.
+  [[ "$(jq -rs --arg ip "$ip" 'map(select(.ip == $ip)) | max_by(.updated).name' \
+    "$ROUTER"/routes/*.json)" == "$1" ]] || return 1
+  for port in $(jq -r '.routes[].port' "$file"); do
+    timeout 1 bash -c "</dev/tcp/$ip/$port" 2>/dev/null && return
+  done
+  return 1
+}
+
+# Print this container's name, first giving it a random one if it has none.
+# It is stored beside the database, the one volume each container owns. mkdir
+# in the shared volume fails if any other container already has the name.
+container_name() {
+  local file="$PB_DATA/.mono-name" name tries=0
+  local first=(amber bold brave bright calm clever coral cosmic crisp eager
+    fuzzy gentle golden happy hidden jolly keen lively lucky mellow mighty misty
+    nimble noble polar proud quick quiet rapid rustic silver snowy solar sunny
+    swift tidy velvet vivid wild witty)
+  local second=(badger beacon birch bison canyon cedar comet condor coyote crane
+    delta ember falcon fern finch fox gecko harbor heron ibex koala lark lynx
+    maple marten meadow moose otter panda pebble pine puffin raven reef ridge
+    river sparrow summit tiger willow)
+  if [[ ! -s "$file" ]]; then
+    mkdir -p "$ROUTER/names"
+    until
+      name="${first[RANDOM % ${#first[@]}]}-${second[RANDOM % ${#second[@]}]}"
+      mkdir "$ROUTER/names/$name" 2>/dev/null
+    do
+      ((++tries < 1000)) || die "could not claim a name in $ROUTER/names"
+    done
+    echo "$name" >"$file"
+  fi
+  # Claim it again in case the shared volume has been recreated since.
+  mkdir -p "$ROUTER/names/$(<"$file")"
+  cat "$file"
+}
+
+# Put the name first in VS Code's window title, so each window says which
+# container it is. These settings are the container's own, not the repo's.
+label_window() {
+  local title new
+  title="$(container_name)"' — ${rootName}${separator}${activeEditorShort}'
+  mkdir -p "$(dirname "$VSCODE_SETTINGS")"
+  [[ -s "$VSCODE_SETTINGS" ]] || echo '{}' >"$VSCODE_SETTINGS"
+  # Hand-edited settings can have comments, which jq rejects: leave those be.
+  new="$(jq --tab --arg t "$title" '."window.title" = $t' "$VSCODE_SETTINGS" 2>/dev/null)" || return 0
+  [[ "$new" == "$(<"$VSCODE_SETTINGS")" ]] || echo "$new" >"$VSCODE_SETTINGS"
+}
+
+set_name() {
+  local old
+  [[ "$1" =~ ^[a-z0-9]([a-z0-9-]*[a-z0-9])?$ && "$1" != mono ]] ||
+    die "'$1' can't be used: pick lowercase letters, digits and dashes (not 'mono')"
+  old="$(container_name)"
+  [[ "$1" != "$old" ]] || return 0
+  ! name_in_use "$1" || die "another running container is named '$1'"
+  mkdir -p "$ROUTER/names/$1"
+  echo "$1" >"$PB_DATA/.mono-name"
+  rm -rf "$ROUTER/names/$old" "$ROUTER/routes/$old.json"
+  label_window
+  echo "Now named $1. Restart \`mono dev\` if it is running."
+}
+
+# Containers created before the /router volume existed don't have it.
+prepare_router() {
+  [[ -d "$ROUTER" ]] || return 1
+  # Whichever container touched the volume first may have left it to root.
+  [[ -w "$ROUTER" ]] || sudo chown node:node "$ROUTER"
+  mkdir -p "$ROUTER/routes"
+  if ! cmp -s dev/router.mjs "$ROUTER/router.mjs"; then
+    cp dev/router.mjs "$ROUTER/.router.mjs.new"
+    mv "$ROUTER/.router.mjs.new" "$ROUTER/router.mjs"
+  fi
+}
+
+router_running() {
+  [[ -s "$ROUTER/address" ]] &&
+    [[ "$(curl -fs -m 2 -H 'Host: mono' "http://$(<"$ROUTER/address")/health")" == mono-router ]]
+}
+
+# Tell the router where this container is. Sets SITE if the router is there to
+# listen. Registers either way, so a router started later finds us.
+register() {
+  local name file
+  prepare_router || return 0
+  name="$(container_name)"
+  ! name_in_use "$name" ||
+    die "another running container is named '$name'; pick another with: mono name <name>"
+  label_window
+  file="$ROUTER/routes/$name.json"
+  # Docker makes a container's ID its hostname.
+  jq -n --arg name "$name" --arg ip "$(own_ip)" --arg id "$(hostname)" \
+    --argjson routes "$ROUTES" '{name: $name, ip: $ip, id: $id, updated: now, routes: $routes}' >"$file.new"
+  mv "$file.new" "$file"
+  if router_running; then SITE="$name.localhost"; fi
+}
+
+is_listening() { (: <"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
+
+# Print the name and address of each given app. Needs ROUTES, and SITE as above.
+show_urls() {
+  local app
+  if [[ -n "${SITE:-}" ]]; then
+    printf '\n  This container is \e[1m%s\e[0m (Docker ID %s)\n\n' "${SITE%.localhost}" "$(hostname)"
+  else
+    printf '\n  Running on plain localhost addresses (see below)\n\n'
+  fi
+  for app in "$@"; do printf '  %-12s %s\n' "$app" "$(app_url "$app")"; done
+  if [[ "${VITE_PB_URL:-$LOCAL_PB}" == *localhost* ]]; then
+    printf '  %-12s %s\n' "admin UI" "$(app_url pocketbase)/_/"
+    printf '\n  Sign in with %s / %s\n' "$DEV_EMAIL" "$DEV_PASSWORD"
+  fi
+  [[ -n "${SITE:-}" ]] || { echo; router_hint; }
+  echo
+}
+
+router_hint() {
+  if [[ ! -d "$ROUTER" ]]; then
+    cat <<'HINT'
+  This container has no name yet, because it was created before names existed.
+  Cmd+Shift+P → "Dev Containers: Rebuild Container" gives it one, and addresses
+  like tony.<name>.localhost.
+HINT
+    return
+  fi
+  cat <<'HINT'
+  For addresses like tony.<name>.localhost, run this once in a terminal on your
+  own machine, then restart `mono dev`:
+
+    docker run -d --name mono-router --restart unless-stopped \
+      -p 127.0.0.1:80:80 -v mono-dev-router:/router \
+      node:20-alpine node /router/router.mjs
+
+  Without it, run `mono dev` in one container at a time.
+HINT
+}
+
+# Call the local PocketBase as the dev superuser: pb_api <method> <path> [json]
+pb_api() {
+  curl -fsS -X "$1" "$LOCAL_PB/api/collections/$2" \
+    -H "Authorization: $PB_TOKEN" -H "Content-Type: application/json" \
+    ${3:+--data "$3"}
+}
+
+# Make the local PocketBase usable straight away: a login that works for both
+# the admin UI and the apps, and catalog links that open the local apps rather
+# than production. Safe to repeat. Only ever talks to LOCAL_PB.
+seed() {
+  local credentials found id slug url
+  credentials="$(jq -n --arg e "$DEV_EMAIL" --arg p "$DEV_PASSWORD" \
+    '{identity: $e, password: $p}')"
+  superuser_token() {
+    curl -fs "$LOCAL_PB/api/collections/_superusers/auth-with-password" \
+      -H "Content-Type: application/json" --data "$credentials" | jq -er .token
+  }
+  if ! PB_TOKEN="$(superuser_token)"; then
+    (pocketbase superuser upsert "$DEV_EMAIL" "$DEV_PASSWORD") >/dev/null
+    PB_TOKEN="$(superuser_token)" || die "could not sign in to the local PocketBase"
+  fi
+
+  found="$(pb_api GET "users/records?filter=email%3D%22$DEV_EMAIL%22")"
+  if [[ "$(jq .totalItems <<<"$found")" == 0 ]]; then
+    pb_api POST users/records "$(jq -n --arg e "$DEV_EMAIL" --arg p "$DEV_PASSWORD" \
+      '{email: $e, password: $p, passwordConfirm: $p, name: "Dev User",
+        verified: true, is_admin: true}')" >/dev/null
+  fi
+
+  found="$(pb_api GET "registry_apps/records?perPage=500")"
+  while read -r id slug; do
+    url="$(app_url "$slug")"
+    [[ -z "$url" ]] || pb_api PATCH "registry_apps/records/$id" \
+      "$(jq -n --arg u "$url" '{url: $u}')" >/dev/null
+  done < <(jq -r '.items[] | "\(.id) \(.slug)"' <<<"$found")
+}
+
+dev() {
+  local all=() selected=("$@") app local_pb='' waited=0
+  mapfile -t all < <(apps; echo bluestar)
+  ((${#selected[@]})) || selected=("${all[@]}")
+  for app in "${selected[@]}"; do
+    [[ " ${all[*]} " == *" $app "* ]] || die "no app '$app' (have: ${all[*]})"
+  done
+
+  install_bluestar
+  for app in "${selected[@]}"; do
+    [[ "$app" == bluestar ]] || install_deps "apps/$app"
+  done
+  fetch_pocketbase
+
+  trap 'trap - EXIT; kill $(jobs -p) 2>/dev/null || true' EXIT
+  trap 'exit 130' INT TERM
+
+  ROUTES="$(routes)"
+  register
+  # What the apps link to and share their login cookie across (src/site.ts).
+  VITE_SITE_URL="$(app_url ryanzrau)"
+  export VITE_SITE_URL
+
+  [[ "${VITE_PB_URL:-$LOCAL_PB}" != "$LOCAL_PB" ]] || local_pb=1
+  if [[ -z "$local_pb" ]]; then
+    echo "Using backend $VITE_PB_URL"
+  elif curl -fs "$LOCAL_PB/api/health" >/dev/null; then
+    echo "PocketBase is already running"
+  else
+    (pocketbase serve --http=0.0.0.0:8080) > >(sed -u 's/^/[pocketbase] /') 2>&1 &
+  fi
+
+  # The browser's route to PocketBase; ours stays LOCAL_PB.
+  [[ -z "$local_pb" ]] || export VITE_PB_URL="$(app_url pocketbase)"
+
+  for app in "${selected[@]}"; do
+    if [[ "$app" == bluestar ]]; then
+      (storybook) > >(sed -u 's/^/[bluestar] /') 2>&1 &
+    else
+      (cd "apps/$app" && exec node_modules/.bin/vite --host 0.0.0.0 \
+        --port "$(app_port "$app")" --strictPort --clearScreen false) \
+        > >(sed -u "s/^/[$app] /") 2>&1 &
+    fi
+  done
+
+  if [[ -n "$local_pb" ]]; then
+    until curl -fs "$LOCAL_PB/api/health" >/dev/null; do
+      ((++waited <= 60)) || die "PocketBase did not start"
+      sleep 0.5
+    done
+    seed
+  fi
+
+  # Let the apps finish their startup output, so the addresses come last.
+  for app in "${selected[@]}"; do
+    waited=0
+    until is_listening "$(app_port "$app")" || ((++waited > 60)); do sleep 0.5; done
+  done
+  sleep 1
+  show_urls "${selected[@]}"
+  printf '  Ctrl+C stops everything. `mono urls` shows this again.\n\n'
+
+  # Stop everything if any one process dies, rather than limping on.
+  wait -n || die "a process exited; stopping the rest"
+}
+
+# The process `mono up` started, if it is still running. The PID alone isn't
+# proof: the file outlives a container restart, and PIDs get reused.
+up_pid() {
+  local pid
+  pid="$(cat "$UP_PID" 2>/dev/null)" || return 1
+  tr '\0' ' ' 2>/dev/null <"/proc/$pid/cmdline" | grep -q 'mono keep-alive' || return 1
+  echo "$pid"
+}
+
+# Run `mono dev`, starting it again if it dies. Gives up if it can't stay up.
+keep_alive() {
+  local child started failures=0
+  trap 'kill "$child" 2>/dev/null; wait "$child"; exit 0' INT TERM
+  while true; do
+    started=$SECONDS
+    dev/bin/mono dev "$@" &
+    child=$!
+    wait "$child" || true
+    if ((SECONDS - started > 60)); then failures=0; fi
+    ((++failures < 5)) || die "gave up after $failures failed starts"
+    echo "mono: stopped unexpectedly; starting again"
+    sleep 2
+  done
+}
+
+print_urls() {
+  local all=()
+  ROUTES="$(routes)"
+  if [[ -d "$ROUTER" ]] && router_running; then SITE="$(container_name).localhost"; fi
+  mapfile -t all < <(apps; echo bluestar)
+  show_urls "${all[@]}"
+}
+
+up() {
+  local pid waited=0
+  if pid="$(up_pid)"; then
+    echo "Already running. To change which apps run, use \`mono down\` first."
+  elif curl -fs "$LOCAL_PB/api/health" >/dev/null; then
+    die "already running in a terminal; stop it there first"
+  else
+    # Its own session, so it outlives the terminal or Claude session it's from.
+    setsid nohup dev/bin/mono keep-alive "$@" >"$UP_LOG" 2>&1 </dev/null &
+    pid=$!
+    echo "$pid" >"$UP_PID"
+    until grep -q 'Ctrl+C stops everything' "$UP_LOG"; do
+      if ! up_pid >/dev/null || ((++waited > 300)); then
+        tail -n 30 "$UP_LOG" >&2
+        die "did not start; full output is in $UP_LOG"
+      fi
+      sleep 1
+    done
+  fi
+  print_urls
+}
+
+down() {
+  local pid
+  pid="$(up_pid)" || die "nothing started by \`mono up\` is running"
+  kill "$pid"
+  while up_pid >/dev/null; do sleep 0.2; done
+  rm -f "$UP_PID"
+  echo "Stopped."
+}
+
+command="${1:-help}"
+shift || true
+case "$command" in
+  setup)
+    install_deps .
+    install_bluestar
+    for app in $(apps); do install_deps "apps/$app"; done
+    fetch_pocketbase
+    if prepare_router; then label_window; fi
+    printf '\nReady. Run `mono dev` to start everything.\n'
+    ;;
+  dev) dev "$@" ;;
+  up) up "$@" ;;
+  down) down ;;
+  logs) tail -n "${1:-100}" "$UP_LOG" ;;
+  keep-alive) keep_alive "$@" ;; # internal: what `mono up` leaves running
+  urls) print_urls ;;
+  name)
+    prepare_router || die "this container has no $ROUTER volume; rebuild it first"
+    if (($#)); then set_name "$1"; else container_name; fi
+    ;;
+  pb)
+    (($#)) || set -- serve --http=0.0.0.0:8080
+    pocketbase "$@"
+    ;;
+  storybook)
+    install_bluestar
+    storybook
+    ;;
+  check)
+    install_deps .
+    # Run them all, so one failure doesn't hide the rest.
+    failed=()
+    for check in "npm run lint" "npm run format:check" "npm run validate" \
+      "ruff check ." "ruff format --check ."; do
+      $check || failed+=("$check")
+    done
+    ((${#failed[@]} == 0)) || die "failed: $(printf '%s; ' "${failed[@]}")"
+    ;;
+  help | -h | --help) usage ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac

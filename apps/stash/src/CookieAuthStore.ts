@@ -1,7 +1,7 @@
 import { BaseAuthStore, type AuthRecord } from "pocketbase";
+import { COOKIE_DOMAIN } from "./site";
 
 const COOKIE_KEY = "pb_auth";
-const COOKIE_DOMAIN = ".ryanzrau.dev";
 
 /**
  * Persists the PocketBase auth token as a cookie instead of the SDK's default
@@ -37,9 +37,9 @@ export class CookieAuthStore extends BaseAuthStore {
     document.cookie = this.exportToCookie(
       {
         httpOnly: false, // the SDK's default (true) is a no-op from document.cookie anyway
-        secure: !isLocal, // browsers reject Secure cookies over plain http
+        secure: location.protocol === "https:", // browsers reject Secure cookies over plain http
         sameSite: "Lax",
-        domain: isLocal ? undefined : COOKIE_DOMAIN, // can't scope to .ryanzrau.dev from localhost
+        domain: isLocal ? undefined : COOKIE_DOMAIN, // plain localhost can't scope a cookie
         path: "/",
         maxAge: this.token ? 60 * 60 * 24 * 7 : -1,
       },

@@ -1,10 +1,10 @@
 import { Avatar, Button, Flexbox, Icon, Link, Menu, Text } from "bluestar";
 import { useAuthRecord } from "./useAuth";
 import { pb, signOut } from "./pb";
+import { SITE_URL } from "./site";
 
-// ryanzrau.dev hosts the one shared settings page — same hardcoded-URL
-// convention pb.ts.tpl already uses for the shared backend.
-const SETTINGS_URL = "https://ryanzrau.dev/settings";
+// ryanzrau.dev hosts the one shared settings page.
+const SETTINGS_URL = `${SITE_URL}/settings`;
 
 /**
  * Kept in app code rather than bluestar: it needs `pb.authStore.record` and

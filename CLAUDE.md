@@ -21,6 +21,7 @@ packages/
   PACKAGES.md      # Component + prop reference — read before writing UI
 home-server/       # Tools that run on home hardware, NOT the deploy pipeline
   llm-gateway/     # Auth + on-demand model swap in front of llama-server
+dev/               # VS Code dev container (toolchain + Claude Code), never deployed
 infra/             # deploy tooling: generate-compose, validate_deploy, select_apps,
                    # new_app, retire_test_apps, templates/, README, AUDIT
 deploy.yml         # Source of truth for which apps are deployed and their subdomains
@@ -78,6 +79,35 @@ This creates `apps/recipe_box/` from `infra/templates/app` (Vite + TS config,
 at `recipe-box.ryanzrau.dev`. Flags: `--subdomain` (`""` for the root domain),
 `--port`, `--disabled`, `--no-install`.
 
+To see it, run `mono down` then `mono up`: a running server doesn't pick up a new
+app by itself. It then has its own link, like the rest. Ports go by
+alphabetical order, so other apps' ports can shift; their links don't. Run
+`npx prettier --write apps/recipe_box` once, since the template isn't formatted.
+
+The app isn't in the catalog (`/apps`, the switcher) until a migration adds it.
+Create `apps/pocketbase/pb_migrations/<unix-ts>_registry_apps_recipe_box.js`:
+
+```js
+migrate(
+  (app) => {
+    app.save(
+      new Record(app.findCollectionByNameOrId("registry_apps"), {
+        slug: "recipe_box", // the directory name, so local links resolve
+        name: "Recipe Box",
+        url: "https://recipe-box.ryanzrau.dev",
+        description: "Recipes worth repeating.",
+        public: false, // true also lists it on the signed-out home page
+      })
+    );
+  },
+  (app) => {
+    app.delete(app.findFirstRecordByFilter("registry_apps", "slug = 'recipe_box'"));
+  }
+);
+```
+
+Give the slug a drawing in bluestar's `AppIcon`, or it gets a generic one.
+
 Then build the app, run `python3 infra/validate_deploy.py`, commit (including
 `package-lock.json`), and merge to `main` — CI deploys it.
 
@@ -90,6 +120,61 @@ Conventions: app directories are `snake_case` (`recipe_box`), subdomains are
 
 ## Local development
 
+The normal workflow is the VS Code dev container (`dev/README.md`). If
+`/state` and `/pb_data` exist, you are inside it: dependencies are already
+installed, and `mono` is on the `PATH`.
+
+```bash
+mono up              # start everything in the background and keep it alive
+mono up tony stash   # just these apps (plus PocketBase)
+mono urls            # this container's name and links
+mono logs            # recent output
+mono down            # stop
+mono check           # every lint/format/config check
+```
+
+**Starting a piece of work.** A new container is a fresh clone of `main`, so create
+a branch before the first commit. Read the README of the app you're changing. Its
+files exist only in this container until they are pushed.
+
+**You run the server; the user doesn't.** When they want to see an app, or ask
+for the link, run `mono up` (safe to repeat: it reports what's already running)
+and reply with the link to the app they're working on, from its output. Leave it
+running when you finish. Never guess a link, since every container has a
+different name.
+
+Each container has a random name (`mono name`, e.g. `brave-otter`), shown in the
+VS Code window title, and a router on the host gives its apps their production
+subdomains under it. From inside the container, use the ports instead: the names
+only resolve on the host. How it works: `dev/bin/mono` and `dev/router.mjs`.
+
+| What                 | In the user's browser                 | Inside the container                    |
+| -------------------- | ------------------------------------- | --------------------------------------- |
+| ryanzrau             | `http://brave-otter.localhost`        | `localhost:5173`                        |
+| Other apps           | `http://tony.brave-otter.localhost`   | `localhost:5174` up, alphabetical order |
+| bluestar (Storybook) | `http://ui.brave-otter.localhost`     | `localhost:6006`                        |
+| PocketBase admin     | `http://api.brave-otter.localhost/_/` | `localhost:8080/_/`                     |
+
+- If the router isn't running, the links are `http://localhost:<port>`.
+- `mono dev` is the same thing in the foreground, for a person at a terminal.
+- An app's own site address comes from `src/site.ts`. Use its `SITE_URL` and
+  `COOKIE_DOMAIN` rather than hardcoding `ryanzrau.dev`, or the link or cookie
+  breaks locally.
+- Sign in to any app, or the admin UI, as `dev@example.com` /
+  `mono-dev-password`. `mono dev` creates this admin account in the container's
+  own PocketBase; it doesn't exist in production.
+- `mono dev` points the apps at the local PocketBase. Data there is disposable,
+  and separate from production and from other containers.
+- **Tony still calls the production LLM gateway** (`https://llm.ryanzrau.dev`),
+  which rejects local logins, so Chat and Playground don't work locally. Failed
+  requests to it are expected. Invite links also point at production.
+- Docker isn't available inside the container, so images can't be built there;
+  the deploy workflow builds them.
+- Changing a collection in the local admin UI writes a file to
+  `apps/pocketbase/pb_migrations/`. Commit it or delete it.
+
+Without the container:
+
 ```bash
 npm install          # repo-root tooling
 npm run bootstrap    # build bluestar — REQUIRED once per clone
@@ -98,9 +183,13 @@ cd apps/<name> && npm install && npm run dev
 
 `npm install` inside an app runs bluestar's `prepare` (tsup build) but does not
 install bluestar's devDependencies, so bluestar must be installed first. After
-changing bluestar, rebuild it — apps import `dist/`, not `src/`.
+changing bluestar, rebuild it (`npm --prefix packages/bluestar run build`) —
+apps import `dist/`, not `src/`. Storybook reads `src/` and needs no rebuild.
 
-Checks. Nothing runs them on a PR — run them before pushing:
+Run this way, apps use the **production** PocketBase unless `VITE_PB_URL` is set.
+
+Checks (`mono check` runs them all). Nothing runs them on a PR — run them before
+pushing:
 
 ```bash
 npm run lint && npm run format:check    # eslint + prettier across apps/ and packages/

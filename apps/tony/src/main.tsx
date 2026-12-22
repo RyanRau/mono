@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { ThemeProvider, ToastProvider } from "bluestar";
 import App from "./App";
 import { startAuthRefresh } from "./pb";
+import { COOKIE_DOMAIN } from "./site";
 
 // Keeps the shared *.ryanzrau.dev auth cookie's short-lived token alive while
 // this tab is open — see CookieAuthStore.ts.
@@ -15,7 +16,7 @@ createRoot(document.getElementById("root")!).render(
         pin it. useColorScheme() lets you build a toggle. cookieDomain shares
         the scheme and custom accent across every *.ryanzrau.dev subdomain,
         the same way CookieAuthStore.ts shares one auth session. */}
-    <ThemeProvider colorScheme="auto" cookieDomain=".ryanzrau.dev">
+    <ThemeProvider colorScheme="auto" cookieDomain={COOKIE_DOMAIN}>
       {/* Enables useToast() anywhere in the app. */}
       <ToastProvider>
         <App />
